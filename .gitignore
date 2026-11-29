@@ -1,0 +1,7 @@
+data/
+*.db
+backups/
+anthropic-api-key.txt
+__pycache__/
+*.pyc
+test-data/
