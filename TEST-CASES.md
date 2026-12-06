@@ -238,3 +238,12 @@ shift pickers, the retail-quantity selector), and tests for screens whose labels
 Existing billing tests now pick services through the search box (`pick_service` in `helpers.py`). Every other v17 test runs unchanged.
 
 Separately checked (not in the suite): v17 `server.py` writes data, v18 starts on the same `data` folder with every record unchanged and new invoices continuing in sequence, and v17 starts again on the upgraded folder (rollback works).
+
+
+## v18.1 automated tests (63 total)
+
+`tests/test_v181_performance.py`:
+1. Customers list with 250 customers: shows 100 with "Showing 100 of 250". Show more shows all 250. Search finds a
+   customer beyond the first page by name and by phone, with correct visits, spend and last visit.
+   Clearing the search goes back to 100 rows.
+2. The server gzips `/api/all` and the app page when asked, and sends plain data when not asked.

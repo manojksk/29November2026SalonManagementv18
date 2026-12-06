@@ -24,6 +24,7 @@ computer) in Chrome or Edge on any device.
 import http.server
 import socketserver
 import sqlite3
+import gzip
 import json
 import os
 import sys
@@ -1109,10 +1110,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
     # ---- helpers ----
+    def _maybe_gzip(self, body):
+        """v18.1: compress larger responses when the browser accepts it (all modern browsers do).
+        The full data load (~2 MB) shrinks about 10x, which matters over Tailscale and mobile data."""
+        if len(body) >= 2048 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower():
+            return gzip.compress(body, compresslevel=6), True
+        return body, False
+
     def _send_json(self, obj, status=200):
-        body = json.dumps(obj).encode("utf-8")
+        body, zipped = self._maybe_gzip(json.dumps(obj).encode("utf-8"))
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        if zipped:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -1266,8 +1277,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         with open(self.static_file, "rb") as f:
             body = f.read()
+        body, zipped = self._maybe_gzip(body)
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        if zipped:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

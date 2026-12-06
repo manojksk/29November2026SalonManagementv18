@@ -294,3 +294,17 @@ SalonManager/
 - Dashboard *New This Month* / *New clients* now use first bills, not `joinDate`.
 - Billing uses `ServicePicker` (a combobox with `role="option"` rows carrying
   `data-label="Name (₹price)"`) instead of a `<select>`.
+
+
+## v18.1 performance changes
+
+- `customerStatsIndex(bills)`: one pass builds a `Map` of customerId to `{totalSpend, totalVisits, lastVisit}`,
+  cached per bills array (WeakMap). This replaces the per-customer `customerStats()` in the Customers list,
+  the customer CSV export and `computeInactive()`. Before, these were O(customers × bills).
+  `customerStats()` is kept for the single-customer form.
+- The Customers list renders 100 rows at a time and uses `useDeferredValue` for the search box.
+  The rows are memoised, so a keystroke doesn't redraw the table.
+- The server gzips responses of 2 KB or more when the request has `Accept-Encoding: gzip`
+  (`_maybe_gzip`), for both `/api/*` JSON and the app HTML, and sends `Vary: Accept-Encoding`.
+- No SQLite indexes were added. `/api/all` reads every table in about 3 ms on the live data
+  (2,474 bills, 1,505 customers). An index on `updated_at` saved about 0.3 ms.

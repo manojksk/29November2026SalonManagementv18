@@ -1,5 +1,8 @@
 # Upgrading Salon Manager (Without Losing Your Data)
 
+> **Upgrading to v18.1?** Follow the steps below as usual. Nothing in `data/` changes,
+> and to roll back you just put the three v18 files back.
+
 > **Upgrading to v18?** Follow the steps below as usual. There is no one-time setup.
 > v18 adds one new table (customer follow-ups), created automatically the first
 > time it starts. To roll back, put the three v17 files back: v17 works with a

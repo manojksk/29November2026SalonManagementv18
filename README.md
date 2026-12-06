@@ -179,6 +179,12 @@ round trip, so it went unnoticed until now. Fixed as part of this same
 change — Claude's tool-calling round trip is now verified working too,
 via the same mock-server approach.
 
+## New in v18.1: speed fix
+
+See `WHATS-NEW-v18.1.md`. The Customers screen opens about 13 times faster, the
+customer list shows 100 at a time (Show more / Show all), and the server compresses
+its responses (about 8 times less to download). No screen or data changes.
+
 ## New in v18: new-customer lists, follow-ups, service search
 
 See `WHATS-NEW-v18.md`. In short:

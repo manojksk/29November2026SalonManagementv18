@@ -1,4 +1,4 @@
-const { useState, useEffect, useMemo } = React;
+const { useState, useEffect, useMemo, useDeferredValue } = React;
 
 const displayFont = { fontFamily: "'Sora', ui-sans-serif, system-ui, sans-serif", fontWeight: 600 };
 const inputCls = "w-full border border-stone-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 focus:border-amber-400 bg-white";
@@ -312,6 +312,28 @@ function itemNetRevenue(item, bill) {
   const discountPercent = Number(bill.discountPercent) || 0;
   return (Number(item.price) || 0) * (1 - discountPercent / 100);
 }
+// v18.1: visits / spend / last visit for EVERY customer in one pass over the bills.
+// Looking these up per customer (bills.filter for each one) got slow once the salon
+// passed ~1,500 customers and ~2,500 bills. Results match customerStats() exactly.
+const _statsCache = new WeakMap();
+function customerStatsIndex(bills) {
+  if (bills && _statsCache.has(bills)) return _statsCache.get(bills);
+  const idx = new Map();
+  (bills || []).forEach(b => {
+    if (!b.customerId) return;
+    let e = idx.get(b.customerId);
+    if (!e) { e = { totalSpend: 0, totalVisits: 0, lastVisit: null, _t: -Infinity }; idx.set(b.customerId, e); }
+    e.totalSpend += (b.total || 0);
+    e.totalVisits += 1;
+    if (b.date && (e.lastVisit === null || b.date > e.lastVisit)) e.lastVisit = b.date;
+    const t = b.date ? new Date(b.date).getTime() : NaN;
+    if (!isNaN(t) && t > e._t) { e._t = t; e.lastVisitByTime = b.date; }
+  });
+  if (bills) _statsCache.set(bills, idx);
+  return idx;
+}
+const EMPTY_STATS = { totalSpend: 0, totalVisits: 0, lastVisit: null };
+function statsFor(idx, customerId) { return idx.get(customerId) || EMPTY_STATS; }
 function customerStats(customerId, bills) {
   const cb = bills.filter(b => b.customerId === customerId);
   const totalSpend = cb.reduce((s, b) => s + (b.total || 0), 0);
@@ -427,9 +449,10 @@ function computeAgeBracketStats(bills, customers, servicesById) {
   return brackets.map(b => ({ ...map[b], premiumPct: map[b].bills ? (map[b].premiumBills / map[b].bills * 100) : 0 }));
 }
 function computeInactive(customers, bills, thresholdDays) {
+  const idx = customerStatsIndex(bills); // v18.1: one pass instead of one per customer
   return customers.map(c => {
-    const cbills = bills.filter(b => b.customerId === c.id).sort((a, b) => new Date(b.date) - new Date(a.date));
-    const lastVisit = cbills.length ? cbills[0].date : null;
+    const st = idx.get(c.id);
+    const lastVisit = st ? (st.lastVisitByTime || st.lastVisit) : null;
     const refDate = lastVisit || c.joinDate;
     if (!refDate) return null;
     const days = Math.floor((Date.now() - new Date(refDate).getTime()) / 86400000);
@@ -1707,16 +1730,45 @@ function CustomersView({ ctx }) {
   const [modal, setModal] = useState(null);
   const [lastVisitFrom, setLastVisitFrom] = useState('');
   const [lastVisitTo, setLastVisitTo] = useState('');
-  const searched = customers.filter(c => matchesGender(c.gender, genderFilter) && ((c.name + ' ' + (c.phone || '')).toLowerCase().includes(query.toLowerCase()) || (normalizePhone(query) && normalizePhone(c.phone).includes(normalizePhone(query)))));
-  const filtered = searched.filter(c => {
+  // v18.1: stats for all customers in one pass; typing stays smooth (search runs just after the keystroke);
+  // the table shows 100 rows at a time.
+  const statsIdx = useMemo(() => customerStatsIndex(bills), [bills]);
+  const q = useDeferredValue(query);
+  const PAGE = 100;
+  const [limit, setLimit] = useState(PAGE);
+  useEffect(() => { setLimit(PAGE); }, [q, genderFilter, lastVisitFrom, lastVisitTo]);
+  const searched = useMemo(() => { const ql = q.toLowerCase(), qp = normalizePhone(q); return customers.filter(c => matchesGender(c.gender, genderFilter) && ((c.name + ' ' + (c.phone || '')).toLowerCase().includes(ql) || (qp && normalizePhone(c.phone).includes(qp)))); }, [customers, q, genderFilter]);
+  const filtered = useMemo(() => searched.filter(c => {
     if (!lastVisitFrom && !lastVisitTo) return true;
-    const stats = customerStats(c.id, bills);
+    const stats = statsFor(statsIdx, c.id);
     if (!stats.lastVisit) return false;
     const lv = stats.lastVisit.slice(0, 10);
     if (lastVisitFrom && lv < lastVisitFrom) return false;
     if (lastVisitTo && lv > lastVisitTo) return false;
     return true;
-  });
+  }), [searched, statsIdx, lastVisitFrom, lastVisitTo]);
+  // v18.1: rows only re-draw when the results change, not on every keystroke
+  const customerRows = useMemo(() => filtered.slice(0, limit).map(c => {
+                const stats = statsFor(statsIdx, c.id);
+                const inactive = stats.lastVisit
+                  ? Math.floor((Date.now() - new Date(stats.lastVisit).getTime()) / 86400000) >= settings.inactiveDays
+                  : Math.floor((Date.now() - new Date(c.joinDate).getTime()) / 86400000) >= settings.inactiveDays;
+                const mStatus = membershipStatus(c);
+                return (
+                  <tr key={c.id} className="hover:bg-stone-50 cursor-pointer" onClick={() => setModal(c)}>
+                    <td className="px-4 py-2 text-stone-800 font-medium whitespace-nowrap">{c.name}</td>
+                    <td className="px-4 py-2 text-stone-500 whitespace-nowrap">{c.phone || '—'}</td>
+                    <td className="px-4 py-2"><GenderPill gender={c.gender} /></td>
+                    <td className="px-4 py-2">{mStatus !== 'None' ? <Badge tone={mStatus === 'Active' ? 'active' : 'danger'}>{mStatus}</Badge> : <span className="text-stone-300">—</span>}</td>
+                    <td className="px-4 py-2 text-stone-500 whitespace-nowrap">
+                      {fmtDate(stats.lastVisit)} {inactive && <Badge tone="warn">Inactive</Badge>}
+                    </td>
+                    <td className="px-4 py-2 text-right text-stone-600">{stats.totalVisits}</td>
+                    <td className="px-4 py-2 text-right font-medium text-stone-800 whitespace-nowrap">{fmtINR(stats.totalSpend)}</td>
+                    <td className="px-4 py-2 text-right text-stone-300">›</td>
+                  </tr>
+                );
+              }), [filtered, limit, statsIdx, settings.inactiveDays]);
   return (
     <div>
       <SectionHeader title="Customers" sub={`${customers.length.toLocaleString('en-IN')} customers · ${customers.filter(c => c.gender === 'Female').length} female · ${customers.filter(c => c.gender === 'Male').length} male`} action={
@@ -1749,29 +1801,14 @@ function CustomersView({ ctx }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-dotted divide-stone-200">
-              {filtered.map(c => {
-                const stats = customerStats(c.id, bills);
-                const inactive = stats.lastVisit
-                  ? Math.floor((Date.now() - new Date(stats.lastVisit).getTime()) / 86400000) >= settings.inactiveDays
-                  : Math.floor((Date.now() - new Date(c.joinDate).getTime()) / 86400000) >= settings.inactiveDays;
-                const mStatus = membershipStatus(c);
-                return (
-                  <tr key={c.id} className="hover:bg-stone-50 cursor-pointer" onClick={() => setModal(c)}>
-                    <td className="px-4 py-2 text-stone-800 font-medium whitespace-nowrap">{c.name}</td>
-                    <td className="px-4 py-2 text-stone-500 whitespace-nowrap">{c.phone || '—'}</td>
-                    <td className="px-4 py-2"><GenderPill gender={c.gender} /></td>
-                    <td className="px-4 py-2">{mStatus !== 'None' ? <Badge tone={mStatus === 'Active' ? 'active' : 'danger'}>{mStatus}</Badge> : <span className="text-stone-300">—</span>}</td>
-                    <td className="px-4 py-2 text-stone-500 whitespace-nowrap">
-                      {fmtDate(stats.lastVisit)} {inactive && <Badge tone="warn">Inactive</Badge>}
-                    </td>
-                    <td className="px-4 py-2 text-right text-stone-600">{stats.totalVisits}</td>
-                    <td className="px-4 py-2 text-right font-medium text-stone-800 whitespace-nowrap">{fmtINR(stats.totalSpend)}</td>
-                    <td className="px-4 py-2 text-right text-stone-300">›</td>
-                  </tr>
-                );
-              })}
+              {customerRows}
             </tbody>
           </table>
+          {filtered.length > limit && <div style={{ padding: 12, textAlign: 'center', borderTop: '1px solid var(--line)' }}>
+            <span className="sm-small sm-muted" style={{ marginRight: 12 }}>Showing {limit.toLocaleString('en-IN')} of {filtered.length.toLocaleString('en-IN')}</span>
+            <button className="sm-btn" onClick={() => setLimit(l => l + PAGE * 2)}>Show more</button>
+            <button className="sm-btn" style={{ marginLeft: 8 }} onClick={() => setLimit(filtered.length)}>Show all</button>
+          </div>}
         </div>
       )}
       </>}
@@ -5327,8 +5364,9 @@ function BackupView({ ctx }) {
   };
 
   const exportCustomersCSV = () => {
+    const idx = customerStatsIndex(bills);
     const rows = customers.map(c => {
-      const stats = customerStats(c.id, bills);
+      const stats = statsFor(idx, c.id);
       return { Name: c.name, Phone: c.phone, DOB: c.dob, 'Age Bracket': getAgeBracket(c.dob), Membership: membershipStatus(c), 'Last Visit': stats.lastVisit ? fmtDate(stats.lastVisit) : '', Visits: stats.totalVisits, 'Total Spend': stats.totalSpend.toFixed(0) };
     });
     downloadText('customers.csv', toCSV(rows), 'text/csv');
